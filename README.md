@@ -1,4 +1,4 @@
-# ECCoT: Enhancing Effective Cognition via Chain of Thought in Large Language Models
+# ECCoT: Enhancing Effective Cognition via Chain of Thought in Large Language Models(Accepted by CogSci2025)
 
 ## Project Overview
 This repository contains the implementation of ECCoT (End-to-End Cognitive Chain of Thought Validation Framework), a framework designed to enhance the effective cognition capabilities of large language models (LLMs) by generating reliable thought chains. ECCoT addresses the challenges of reliability and interpretability in LLMs through structured reasoning chains and validation mechanisms.
