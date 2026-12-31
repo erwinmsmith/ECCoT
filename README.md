@@ -140,7 +140,7 @@ Comparison of cognitive process effectiveness across datasets:
 | SVAMP   | 58.93  | 69.09   | 46.65   | 50.16   |
 | CommonQA| 61.03  | 68.59   | 47.85   | 48.46   |
 
-> **Note on the SVAMP baselines**
+> **Note on the SVAMP baselines of paper**
 >
 > Table 3 contains errors in the ROUGE-2 and ROUGE-L scores
 > for the five baselines on SVAMP. Please exclude these ten
