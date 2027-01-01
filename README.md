@@ -118,7 +118,7 @@ python llamafactory.py
 
 ## Experimental Results
 
-The following tables give the authors’ corrections to [Tables 2–5 of the original paper](https://arxiv.org/pdf/2506.19599v1#page=6).
+The following tables give the corrections to [Tables 2–5 of the original paper](https://arxiv.org/pdf/2506.19599v1#page=6).
 
 ### Table 2 — Accuracy by method (%)
 
