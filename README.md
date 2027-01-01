@@ -118,35 +118,58 @@ python llamafactory.py
 
 ## Experimental Results
 
-### Performance Comparison
-The framework's performance across different datasets:
+The following tables give the authors’ corrections to [Tables 2–5 of the original paper](https://arxiv.org/pdf/2506.19599v1#page=6).
 
-| Model          | ANLI  | SVAMP | CommonQA |
-|----------------|-------|-------|----------|
-| Step by Step   | 69.72 | 78.23 | 71.68    |
-| Curation       | 67.39 | 76.86 | 79.26    |
-| Expansion      | 66.73 | 78.21 | 78.66    |
-| Feedback       | 66.07 | 75.53 | 77.66    |
-| Self-Knowledge | 63.34 | 63.75 | 67.75    |
-| Vanilla Fine-tuning | 64.59 | 63.85 | 64.62    |
-| **ECCoT**      | **72.23** | **92.72** | **86.54** |
+### Table 2 — Accuracy by method (%)
 
-### Cognitive Process Effectiveness
-Comparison of cognitive process effectiveness across datasets:
+| Method              |      ANLI |     SVAMP |  CommonQA |
+| :------------------ | --------: | --------: | --------: |
+| Step by Step        |     69.69 |     78.16 |     71.71 |
+| Curation            |     67.40 |     76.70 |     79.28 |
+| Expansion           |     66.72 |     78.16 |     78.62 |
+| Feedback            |     66.11 |     75.73 |     77.63 |
+| Self-Knowledge      |     63.36 |     63.59 |     67.76 |
+| Vanilla Fine-tuning |     64.58 |     64.08 |     64.58 |
+| **ECCoT**           | **72.21** | **92.72** | **86.51** |
 
-| Dataset | BLEU-4 | ROUGE-1 | ROUGE-2 | ROUGE-L |
-|---------|--------|---------|---------|---------|
-| ANLI    | 63.17  | 62.31   | 40.01   | 44.65   |
-| SVAMP   | 58.93  | 69.09   | 46.65   | 50.16   |
-| CommonQA| 61.03  | 68.59   | 47.85   | 48.46   |
+### Table 3 — Cognitive process effectiveness
 
-> **Note on the SVAMP baselines of paper**
->
-> Table 3 contains errors in the ROUGE-2 and ROUGE-L scores
-> for the five baselines on SVAMP. Please exclude these ten
-> entries from comparisons until corrected scores are available.
-> The ECCoT scores above and the results for ANLI and CommonQA
-> remain unchanged.
+| Dataset  | Method         | BLEU-4 | ROUGE-1 | ROUGE-2 | ROUGE-L |
+| :------- | :------------- | -----: | ------: | ------: | ------: |
+| ANLI     | Step by Step   |  74.01 |   93.58 |   84.32 |   93.58 |
+| ANLI     | Curation       |  73.80 |   93.39 |   84.12 |   93.39 |
+| ANLI     | Expansion      |  73.73 |   93.34 |   84.06 |   93.34 |
+| ANLI     | Feedback       |  73.68 |   93.29 |   84.01 |   93.29 |
+| ANLI     | Self-Knowledge |  73.43 |   93.07 |   83.77 |   93.07 |
+| ANLI     | **ECCoT**      |  74.24 |   93.78 |   84.54 |   93.78 |
+| SVAMP    | Step by Step   |  79.59 |   92.38 |   83.75 |   92.38 |
+| SVAMP    | Curation       |  79.32 |   92.29 |   83.56 |   92.29 |
+| SVAMP    | Expansion      |  79.59 |   92.38 |   83.75 |   92.38 |
+| SVAMP    | Feedback       |  79.13 |   92.23 |   83.43 |   92.23 |
+| SVAMP    | Self-Knowledge |  76.81 |   91.47 |   81.81 |   91.47 |
+| SVAMP    | **ECCoT**      |  82.35 |   93.29 |   85.70 |   93.29 |
+| CommonQA | Step by Step   |  70.90 |   84.50 |   73.50 |   84.50 |
+| CommonQA | Curation       |  71.65 |   85.15 |   74.22 |   85.15 |
+| CommonQA | Expansion      |  71.59 |   85.10 |   74.15 |   85.10 |
+| CommonQA | Feedback       |  71.49 |   85.01 |   74.06 |   85.01 |
+| CommonQA | Self-Knowledge |  70.52 |   84.15 |   73.12 |   84.15 |
+| CommonQA | **ECCoT**      |  72.36 |   85.78 |   74.91 |   85.78 |
+
+### Table 4 — Accuracy with individual modules removed (%)
+
+| Removed module |  ANLI | SVAMP | CommonQA |
+| :------------- | ----: | ----: | -------: |
+| Rank           | 68.55 | 72.82 |    80.70 |
+| Topic Model    | 70.23 | 87.38 |    81.80 |
+| Causal BERT    | 69.24 | 90.29 |    79.50 |
+
+### Table 5 — Accuracy by student model (%)
+
+| Student model |  ANLI | SVAMP | CommonQA |
+| :------------ | ----: | ----: | -------: |
+| Llama2-7B     | 72.14 | 89.81 |    85.75 |
+| Llama3.1-8B   | 72.21 | 92.72 |    86.51 |
+| Llama2-13B    | 76.95 | 94.17 |    89.14 |
 
 ## References
 For more details about the methodology and experimental setup, please refer to the original paper:
