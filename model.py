@@ -1,11 +1,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import numpy as np
-import time
 from torch import optim
-import pandas as pd
-from torch.utils.data import Dataset, DataLoader
 
 # Model definition
 class Encoder(nn.Module):
@@ -57,9 +53,10 @@ class Decoder(nn.Module):
 
         return recon_log_mod
 
-def MRF_ETM(input_dim, num_batch, num_topic=50, emd_dim=400):
-    encoder = Encoder(x_dim=input_dim, z_dim=num_topic).cuda()
-    decoder = Decoder(mod_dim=input_dim, z_dim=num_topic, emd_dim=emd_dim, num_batch=num_batch).cuda()
+def MRF_ETM(input_dim, num_batch, num_topic=50, emd_dim=400, device=None):
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    encoder = Encoder(x_dim=input_dim, z_dim=num_topic).to(device)
+    decoder = Decoder(mod_dim=input_dim, z_dim=num_topic, emd_dim=emd_dim, num_batch=num_batch).to(device)
 
     PARA = [{'params': encoder.parameters()},
             {'params': decoder.parameters()}]

@@ -1,14 +1,6 @@
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-import numpy as np
-import time
-from torch import optim
-import pandas as pd
-from torch.utils.data import Dataset, DataLoader
-import os
 import re
-import jieba
+
+from torch.utils.data import Dataset
 
 # Auxiliary functions
 def calc_weight(
@@ -74,82 +66,14 @@ def clean_text(text):
     return text
     
 def tokenize(text):
-    return list(jieba.cut(text))
+    return re.findall(r"(?u)\b\w\w+\b", clean_text(text))
+
 
 def read_json_file(file_path):
-    documents = []
-    with open(file_path, 'r', encoding='utf-8') as f:
-        content = f.read()
-        # 使用正则表达式匹配每个条目
-        entries = re.findall(r'\{([^}]+)\}', content)
-        for index, entry in enumerate(entries):
-            try:
-                # 去除多余的逗号
-                entry = re.sub(r',\s*$', '', entry)
-                # 将整个entry转换为字符串
-                text = entry.strip()
-                # 去除空格和换行符
-                cleaned_text = ' '.join(text.split())
-                documents.append({'file_path': f"{file_path}:{index}", 'text': cleaned_text})
-            except Exception as e:
-                print(f"Error processing entry {index}: {e}")
-    return pd.DataFrame(documents)
+    """The legacy readers also keep answers out of the text field."""
+    from reqa import read_split
+    return read_split(file_path, "test")
 
 
-def read_txt_files(file_path):
-    documents = []
-    with open(file_path, 'r', encoding='utf-8') as f:
-        content = f.read().strip()  # 去除首尾空格
-
-    # 使用正则表达式匹配每个 { ... } 对象
-    pattern = re.compile(r'\{[^{}]*\}')
-    objects = pattern.findall(content)
-
-    for obj in objects:
-        # 去除对象内部的多余空格
-        cleaned_obj = obj.strip()
-        documents.append({'file_path': file_path, 'text': cleaned_obj})
-
-    return pd.DataFrame(documents)
-
-def read_txt_files2(file_path):
-    documents = []
-    with open(file_path, 'r', encoding='utf-8') as f:
-        content = f.read().strip()  # 去除首尾空格
-
-    # 使用正则表达式匹配每个 { ... } 对象
-    pattern = re.compile(r'\{[^{}]*\}')
-    objects = pattern.findall(content)
-
-    for obj in objects:
-        # 去除对象内部的多余空格
-        cleaned_obj = obj.strip()
-
-        # 提取问题的 stem、answer 和 choices
-        stem_pattern = r'stem\s+is\s+([\s\S]*?)(?=,|answer)'
-        answer_pattern = r'answer\s+is\s+([\s\S]*?)(?=,|\})'
-        choices_pattern = r'choices\s+are\s+([\s\S]*?)(?= , the stem| the answer|\})'
-
-        stem = re.search(stem_pattern, cleaned_obj).group(1).strip()
-        answer = re.search(answer_pattern, cleaned_obj).group(1).strip()
-        choices = re.search(choices_pattern, cleaned_obj).group(1).strip()
-
-        # 根据 ', label' 分割 options，并去除多余的空格
-        options = []
-        for option in re.split(r',\s*label', choices):
-            if option.strip():
-                # 移除选项前后的多余空格
-                option = option.strip()
-                # 移除选项内容中的多余空格，如 'text :  bank' -> 'text :  bank' 变为 'text : bank'
-                option = re.sub(r'\s*:\s*', ': ', option)
-                options.append(option)
-
-        # 组合成一句话
-        reformatted_text = f"the stem is {stem}, the choices are {', label'.join(options)}, and the answer is {answer}"
-
-        # 去除重组句子中的多余空格
-        reformatted_text = re.sub(r'\s+', ' ', reformatted_text).strip()
-
-        documents.append({'file_path': file_path, 'text': reformatted_text})
-
-    return pd.DataFrame(documents)
+read_txt_files = read_json_file
+read_txt_files2 = read_json_file

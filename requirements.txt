@@ -1,0 +1,6 @@
+numpy>=1.23
+pandas>=1.5
+scikit-learn>=1.1
+torch>=2.2
+transformers>=4.40,<5
+ollama>=0.4,<1

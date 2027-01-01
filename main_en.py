@@ -1,308 +1,113 @@
-import os
-import pandas as pd
+"""Train the topic model and transform each split in its original row order."""
+import json
+from pathlib import Path
+
 import numpy as np
 from sklearn.feature_extraction.text import CountVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
-from collections import defaultdict
-import jieba
-import chardet
-import time
 import torch
-from torch.utils.data import Dataset, DataLoader
-import gensim.models.keyedvectors as keyedvectors
-from gensim.models import KeyedVectors
-import bz2
+from torch.utils.data import DataLoader
 
-from utils import MRFDataset, calc_weight, split_dataset, clean_text, read_txt_files,tokenize,read_json_file,read_txt_files2
+from inference import inference
 from model import MRF_ETM
+from reqa import SPLITS, read_splits, result_path, results_parser
 from trainer_mrfetm import Trainer_MRF_ETM
 from train_mrfetm import Train_MRF_ETM
-from inference import inference
-from edge2 import generate_edge_links
+from utils import clean_text
 
-# 加载中文停用词表
-with open('enstop.txt', 'r', encoding='utf-8') as f:
-    chinese_stopwords = set(f.read().strip().split('\n'))
-chinese_stopwords_list = list(chinese_stopwords) 
 
-# 读取训练集、验证集和测试集文件夹中的所有txt文件
-train_folder = 'Common/train.txt'
-val_folder = 'Common/dev.txt'
-test_folder = 'Common/dev.txt'
+def fit_vectorizer(questions, stopwords=None):
+    vectorizer = CountVectorizer(preprocessor=clean_text, stop_words=stopwords,
+                                 dtype=np.float32)
+    return vectorizer.fit(questions)
 
-start_time = time.time()
-print("Reading and processing text files...")
-train_df = read_txt_files2(train_folder)
-val_df = read_txt_files2(val_folder)
-test_df = read_txt_files2(test_folder)
-end_time = time.time()
-print(f"Finished reading and processing text files. Time taken: {end_time - start_time:.2f} seconds")
 
-# 文本清理
-start_time = time.time()
-print("Cleaning text...")
-train_df['cleaned_text_d'] = train_df['text'].apply(clean_text)
-val_df['cleaned_text_d'] = val_df['text'].apply(clean_text)
-test_df['cleaned_text_d'] = test_df['text'].apply(clean_text)
-end_time = time.time()
-print(f"Finished cleaning text. Time taken: {end_time - start_time:.2f} seconds")
+def make_loader(matrix, batch_size, shuffle=False):
+    # Densify one minibatch rather than all documents at once.
+    def collate(indices):
+        features = torch.from_numpy(matrix[indices].toarray())
+        return features, torch.zeros(len(indices), dtype=torch.long)
 
-# 分词处理
-start_time = time.time()
-print("Tokenizing text...")
-train_df['cleaned_text'] = train_df['cleaned_text_d'].apply(tokenize)
-val_df['cleaned_text'] = val_df['cleaned_text_d'].apply(tokenize)
-test_df['cleaned_text'] = test_df['cleaned_text_d'].apply(tokenize)
-end_time = time.time()
-print(f"Finished tokenizing text. Time taken: {end_time - start_time:.2f} seconds")
+    if shuffle:
+        if batch_size < 2 or matrix.shape[0] < 2:
+            raise ValueError("Batch normalization requires at least two training examples")
+        # Avoid a final batch of one without dropping a training example.
+        while matrix.shape[0] % batch_size == 1:
+            batch_size += 1
+    return DataLoader(range(matrix.shape[0]), batch_size=batch_size,
+                      shuffle=shuffle, collate_fn=collate)
 
-# 合并所有数据集以构建统一的词汇表
-start_time = time.time()
-print("Combining datasets to build vocabulary...")
-combined_df = pd.concat([train_df, val_df, test_df]).reset_index(drop=True)
-combined_df['words'] = combined_df['cleaned_text_d'].apply(tokenize)
-end_time = time.time()
-print(f"Finished combining datasets. Time taken: {end_time - start_time:.2f} seconds")
 
-# 构建词汇表
-start_time = time.time()
-print("Building vocabulary...")
-all_words = set(word for sublist in combined_df['words'] for word in sublist if word not in chinese_stopwords)
-vocabulary = {word: idx for idx, word in enumerate(all_words)}
-print("Vocabulary size:", len(vocabulary))
-end_time = time.time()
-print(f"Finished building vocabulary. Time taken: {end_time - start_time:.2f} seconds")
+def infer_labels(trainer, matrix, batch_size):
+    labels = []
+    for features, indices in make_loader(matrix, batch_size):
+        theta, *_ = inference(trainer, features, indices, return_embeddings=False)
+        labels.extend(theta.argmax(axis=1).tolist())
+    return labels
 
-# 特征提取
-vectorizer = CountVectorizer(stop_words=chinese_stopwords_list, vocabulary=vocabulary)
 
-# 将分词后的词语列表重新组合成字符串
-start_time = time.time()
-print("Reconstructing text strings from tokens...")
-train_df['cleaned_text_str'] = train_df['cleaned_text'].apply(lambda x: ' '.join(x))
-val_df['cleaned_text_str'] = val_df['cleaned_text'].apply(lambda x: ' '.join(x))
-test_df['cleaned_text_str'] = test_df['cleaned_text'].apply(lambda x: ' '.join(x))
-end_time = time.time()
-print(f"Finished reconstructing text strings. Time taken: {end_time - start_time:.2f} seconds")
+def export_split(directory, split, frame, labels, topics):
+    out = frame.copy()
+    if split in ("val", "test"):
+        # References stay outside generation, topic summaries and selection.
+        refs = [{"id": uid, "answer": answer} for uid, answer in zip(out["id"], out.pop("A"))]
+        with (directory / f"{split}_references.jsonl").open("w", encoding="utf-8") as f:
+            for ref in refs:
+                f.write(json.dumps(ref, ensure_ascii=False) + "\n")
+    out["topic_label"] = labels
+    for col in ("topic_top_words", "topic_embedding", "top_words_vectors"):
+        out[col] = [topics[i][col] for i in labels]
+    out.to_csv(result_path(directory, split), index=False)
 
-# 使用相同的词汇表进行特征提取
-start_time = time.time()
-print("Extracting features using CountVectorizer...")
-X_train = vectorizer.fit_transform(train_df['cleaned_text_str']).toarray()
-X_val = vectorizer.transform(val_df['cleaned_text_str']).toarray()
-X_test = vectorizer.transform(test_df['cleaned_text_str']).toarray()
-end_time = time.time()
-print(f"Finished extracting features. Time taken: {end_time - start_time:.2f} seconds")
 
-# 获取特征名称
-feature_names = vectorizer.get_feature_names_out()
+def main(argv=None):
+    parser = results_parser(__doc__)
+    parser.add_argument("--train", type=Path, default=Path("Common/train.txt"))
+    parser.add_argument("--dev", type=Path, default=Path("Common/dev.txt"))
+    parser.add_argument("--test", type=Path, default=Path("Common/test.txt"))
+    parser.add_argument("--stopwords", type=Path)
+    parser.add_argument("--word-vectors", type=Path, help="Optional Numberbatch .bz2 for MRF edges")
+    parser.add_argument("--epochs", default=1000, type=int)
+    parser.add_argument("--batch-size", default=256, type=int)
+    parser.add_argument("--seed", default=42, type=int)
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    args = parser.parse_args(argv)
+    if args.epochs < 1 or args.batch_size < 2:
+        parser.error("Expected --epochs >= 1 and --batch-size >= 2")
+    frames = read_splits(args.train, args.dev, args.test)
+    stopfile = args.stopwords or Path("enstop.txt")
+    stopwords = (stopfile.read_text(encoding="utf-8").splitlines()
+                 if args.stopwords or stopfile.is_file() else None)
+    torch.manual_seed(args.seed)
+    train = frames["train"]["Q"]
+    vectorizer = fit_vectorizer(train, stopwords)
+    matrices = {s: vectorizer.transform(frames[s]["Q"]) for s in SPLITS}
+    edges = None
+    if args.word_vectors:
+        from buildedge import training_edges
+        edges = training_edges(args.word_vectors, train, vectorizer)
+    # One corpus, all batch indices are zero.
+    trainer = Trainer_MRF_ETM(*MRF_ETM(len(vectorizer.vocabulary_), 1, 50, 100,
+                                       device=args.device))
+    Train_MRF_ETM(trainer, make_loader(matrices["train"], args.batch_size, shuffle=True),
+                  make_loader(matrices["val"], args.batch_size), args.epochs, edges)
+    words = vectorizer.get_feature_names_out()
+    topics = []
+    with torch.no_grad():
+        decoder = trainer.decoder
+        top = (decoder.beta @ decoder.alpha_mod.T).topk(min(10, len(words)), dim=1).indices
+        for index, indices in enumerate(top):
+            topics.append({
+                "topic_top_words": ", ".join(words[indices.cpu().numpy()]),
+                "topic_embedding": decoder.beta[index].tolist(),
+                "top_words_vectors": decoder.alpha_mod[indices].tolist(),
+            })
 
-# 打印特征矩阵的形状以确认一致性
-print("Train feature matrix shape:", X_train.shape)
-print("Validation feature matrix shape:", X_val.shape)
-print("Test feature matrix shape:", X_test.shape)
+    args.result_dir.mkdir(parents=True, exist_ok=True)
+    for split in SPLITS:
+        labels = infer_labels(trainer, matrices[split], args.batch_size)
+        export_split(args.result_dir, split, frames[split], labels, topics)
+        print(f"{split}: {len(labels)} examples")
 
-# 创建DataFrame存储特征
-start_time = time.time()
-print("Creating DataFrames for features...")
-train_features_df = pd.DataFrame(X_train, columns=feature_names)
-train_features_df['batch_index'] = 0
-train_features_df['file_path'] = train_df['file_path']
 
-val_features_df = pd.DataFrame(X_val, columns=feature_names)
-val_features_df['batch_index'] = 0
-val_features_df['file_path'] = val_df['file_path']
-
-test_features_df = pd.DataFrame(X_test, columns=feature_names)
-test_features_df['batch_index'] = 0
-test_features_df['file_path'] = test_df['file_path']
-end_time = time.time()
-print(f"Finished creating DataFrames. Time taken: {end_time - start_time:.2f} seconds")
-
-# 确认特征矩阵的列数是否一致
-print("Number of features in train set:", X_train.shape[1])
-print("Number of features in validation set:", X_val.shape[1])
-print("Number of features in test set:", X_test.shape[1])
-
-"""
-embeddings_file = 'numberbatch-en.bz2'
-
-# 初始化一个空的KeyedVectors对象
-kv = KeyedVectors(vector_size=0)
-
-start_time = time.time()
-print("Loading pre-trained embeddings...")
-
-with bz2.open(embeddings_file, 'rt', encoding='utf-8') as f:
-    first_line = f.readline().strip()
-    vocab_size, dim = map(int, first_line.split())
-    
-    # 创建一个临时列表来存储有效的词和向量
-    valid_entries = []
-    
-    for line_no, line in enumerate(f):
-        parts = line.strip().split()
-        word = parts[0]
-        vector = np.array(parts[1:], dtype=np.float32)
-        
-        if kv.vector_size == 0:
-            kv.vector_size = len(vector)
-        
-        if len(vector) != kv.vector_size:
-            print(f"Skipping word '{word}' with incorrect dimension {len(vector)} at line {line_no + 2}.")
-            continue
-        
-        valid_entries.append((word, vector))
-    
-    # 设置最终的词汇表大小
-    kv.vectors = np.zeros((len(valid_entries), kv.vector_size), dtype=np.float32)
-    
-    for index, (word, vector) in enumerate(valid_entries):
-        kv.add_vector(word, vector)
-# 将加载的词向量赋值给word_vectors
-word_vectors = kv
-
-end_time = time.time()
-print(f"Finished loading embeddings. Time taken: {end_time - start_time:.2f} seconds")
-print(f"Loaded {len(kv)} embeddings.")
-
-# 生成边链接
-edge_links = generate_edge_links(word_vectors, combined_df, vocabulary, edges_threshold=0.5)
-#print(edge_links)
-"""
-
-edge_links=[(1,2),(11,17)]
-# 创建datasets和dataloaders
-train_dataset = MRFDataset(features=torch.tensor(train_features_df.drop(columns=['batch_index', 'file_path']).values, dtype=torch.float32),
-                           batch_indices=torch.tensor(train_features_df['batch_index'].values, dtype=torch.long))
-val_dataset = MRFDataset(features=torch.tensor(val_features_df.drop(columns=['batch_index', 'file_path']).values, dtype=torch.float32),
-                         batch_indices=torch.tensor(val_features_df['batch_index'].values, dtype=torch.long))
-
-train_dataloader = DataLoader(train_dataset, batch_size=256, shuffle=True)
-val_dataloader = DataLoader(val_dataset, batch_size=256, shuffle=False)
-
-# 测试集的dataset和dataloader
-test_dataset = MRFDataset(features=torch.tensor(test_features_df.drop(columns=['batch_index', 'file_path']).values, dtype=torch.float32),
-                          batch_indices=torch.tensor(test_features_df['batch_index'].values, dtype=torch.long))
-test_dataloader = DataLoader(test_dataset, batch_size=256, shuffle=False)
-
-# 模型参数
-input_dim = X_train.shape[1]
-num_topic = 50
-emd_dim = 100
-num_batch = 256
-
-# 初始化模型, 优化器和trainer
-encoder, decoder, optimizer = MRF_ETM(input_dim, num_batch, num_topic, emd_dim)
-trainer = Trainer_MRF_ETM(encoder, decoder, optimizer)
-
-# 训练循环
-Train_MRF_ETM(trainer, train_dataloader, val_dataloader, Total_epoch=1000, edge_links=None)
-
-# 使用 inference 函数对训练集数据进行推理
-train_data = torch.tensor(train_features_df.drop(columns=['batch_index', 'file_path']).values, dtype=torch.float32).to('cuda')
-train_batch_indices = torch.tensor(train_features_df['batch_index'].values, dtype=torch.long).to('cuda')
-train_inferred_theta, train_recon_log_mod, train_topic_embeddings, train_word_embeddings, train_topic_word_distribution = inference(trainer, train_data, train_batch_indices)
-
-# 使用 inference 函数对验证集数据进行推理
-val_data = torch.tensor(val_features_df.drop(columns=['batch_index', 'file_path']).values, dtype=torch.float32).to('cuda')
-val_batch_indices = torch.tensor(val_features_df['batch_index'].values, dtype=torch.long).to('cuda')
-val_inferred_theta, val_recon_log_mod, val_topic_embeddings, val_word_embeddings, val_topic_word_distribution = inference(trainer, val_data, val_batch_indices)
-
-# 使用 inference 函数对测试集数据进行推理
-test_data = torch.tensor(test_features_df.drop(columns=['batch_index', 'file_path']).values, dtype=torch.float32).to('cuda')
-test_batch_indices = torch.tensor(test_features_df['batch_index'].values, dtype=torch.long).to('cuda')
-test_inferred_theta, test_recon_log_mod, test_topic_embeddings, test_word_embeddings, test_topic_word_distribution = inference(trainer, test_data, test_batch_indices)
-
-# 打印推理结果的形状
-print("Inferred Train Doc-Topic Distribution:", train_inferred_theta.shape)
-print("Inferred Train Topic-Word Distribution:", train_topic_word_distribution.shape)
-print("Inferred Train Topic Embeddings:", train_topic_embeddings.shape)
-print("Inferred Train Word Embeddings:", train_word_embeddings.shape)
-print("Inferred Train Recon Log Mod:", train_recon_log_mod.shape)
-
-print("Inferred Val Doc-Topic Distribution:", val_inferred_theta.shape)
-print("Inferred Val Topic-Word Distribution:", val_topic_word_distribution.shape)
-print("Inferred Val Topic Embeddings:", val_topic_embeddings.shape)
-print("Inferred Val Word Embeddings:", val_word_embeddings.shape)
-print("Inferred Val Recon Log Mod:", val_recon_log_mod.shape)
-
-print("Inferred Test Doc-Topic Distribution:", test_inferred_theta.shape)
-print("Inferred Test Topic-Word Distribution:", test_topic_word_distribution.shape)
-print("Inferred Test Topic Embeddings:", test_topic_embeddings.shape)
-print("Inferred Test Word Embeddings:", test_word_embeddings.shape)
-print("Inferred Test Recon Log Mod:", test_recon_log_mod.shape)
-
-# 获取每个文档的主题标签
-train_doc_topic_labels = np.argmax(train_inferred_theta, axis=1)
-train_features_df['topic_label'] = train_doc_topic_labels
-
-val_doc_topic_labels = np.argmax(val_inferred_theta, axis=1)
-val_features_df['topic_label'] = val_doc_topic_labels
-
-test_doc_topic_labels = np.argmax(test_inferred_theta, axis=1)
-test_features_df['topic_label'] = test_doc_topic_labels
-
-# 获取每个主题的Top Words
-top_words_per_topic = {}
-for topic_idx in range(num_topic):
-    top_words = [feature_names[i] for i in train_topic_word_distribution[topic_idx].argsort()[-10:][::-1]]
-    top_words_per_topic[f'topic_{topic_idx}'] = ', '.join(top_words)
-
-# 将结果保存到DataFrame
-train_results_df = train_features_df.copy()
-train_results_df['doc_topic_distribution'] = list(train_inferred_theta)
-train_results_df['topic_top_words'] = train_results_df['topic_label'].map(lambda x: top_words_per_topic[f'topic_{x}'])
-
-val_results_df = val_features_df.copy()
-val_results_df['doc_topic_distribution'] = list(val_inferred_theta)
-val_results_df['topic_top_words'] = val_results_df['topic_label'].map(lambda x: top_words_per_topic[f'topic_{x}'])
-
-test_results_df = test_features_df.copy()
-test_results_df['doc_topic_distribution'] = list(test_inferred_theta)
-test_results_df['topic_top_words'] = test_results_df['topic_label'].map(lambda x: top_words_per_topic[f'topic_{x}'])
-
-# 将原始样本（text列）添加到结果DataFrame中
-train_results_df['text'] = train_df['text']
-val_results_df['text'] = val_df['text']
-test_results_df['text'] = test_df['text']
-
-# 打印结果DataFrame的前几行，包括原始样本
-print(train_results_df[['file_path', 'topic_label', 'topic_top_words', 'text']].head())
-print(val_results_df[['file_path', 'topic_label', 'topic_top_words', 'text']].head())
-print(test_results_df[['file_path', 'topic_label', 'topic_top_words', 'text']].head())
-
-# 保存结果DataFrame到CSV文件
-#train_results_df[['file_path', 'topic_label', 'topic_top_words', 'text']].to_csv('ANLI_result/train_results.csv', index=False)
-#val_results_df[['file_path', 'topic_label', 'topic_top_words', 'text']].to_csv('ANLI_result/val_results.csv', index=False)
-#test_results_df[['file_path', 'topic_label', 'topic_top_words', 'text']].to_csv('ANLI_result/test_results.csv', index=False)
-
-# 1. 提取每个主题的嵌入向量
-topic_embeddings = {
-    f'topic_{i}': train_topic_embeddings[i].tolist() for i in range(num_topic)
-}
-
-# 2. 提取每个主题Top Words的嵌入向量
-top_words_vectors_per_topic = {}
-for topic_idx in range(num_topic):
-    top_word_indices = train_topic_word_distribution[topic_idx].argsort()[-10:][::-1]
-    top_words_vectors = train_word_embeddings[top_word_indices]
-    top_words_vectors_per_topic[f'topic_{topic_idx}'] = top_words_vectors.tolist()
-
-# 3. 将主题嵌入向量和Top Words嵌入向量添加到结果DataFrame中
-def add_embeddings_to_df(df, topic_label_col, topic_embeddings, top_words_vectors_per_topic):
-    # 添加主题嵌入向量
-    df['topic_embedding'] = df[topic_label_col].apply(lambda x: topic_embeddings[f'topic_{int(x)}'])
-    
-    # 添加Top Words嵌入向量
-    df['top_words_vectors'] = df[topic_label_col].apply(lambda x: top_words_vectors_per_topic[f'topic_{int(x)}'])
-    return df
-
-train_results_df = add_embeddings_to_df(train_results_df[['file_path', 'topic_label', 'topic_top_words', 'text']], 'topic_label', topic_embeddings, top_words_vectors_per_topic)
-val_results_df = add_embeddings_to_df(val_results_df[['file_path', 'topic_label', 'topic_top_words', 'text']], 'topic_label', topic_embeddings, top_words_vectors_per_topic)
-test_results_df = add_embeddings_to_df(test_results_df[['file_path', 'topic_label', 'topic_top_words', 'text']], 'topic_label', topic_embeddings, top_words_vectors_per_topic)
-
-# 4. 保存更新后的结果DataFrame到CSV文件
-train_results_df.to_csv('Common_result/train_results_with_embeddings.csv', index=False)
-val_results_df.to_csv('Common_result/val_results_with_embeddings.csv', index=False)
-test_results_df.to_csv('Common_result/test_results_with_embeddings.csv', index=False)
+if __name__ == "__main__":
+    main()

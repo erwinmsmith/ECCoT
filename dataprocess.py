@@ -14,11 +14,14 @@ def read_json_lines_file(file_path):
 
 # 处理单个数据集条目
 def process_data_entry(data):
-    return {
+    entry = {
         "known_fact": data["context"],
         "hypothesis": data["hypothesis"],
-        "conclusion": label_mapping[data["label"]]
+        "conclusion": label_mapping.get(data.get("label"), data.get("label"))
     }
+    if "uid" in data or "id" in data:
+        entry["id"] = data.get("uid", data.get("id"))
+    return entry
 
 # 主函数
 def main():

@@ -1,87 +1,61 @@
+"""Build split-local contrastive triples for the auxiliary sentence encoder."""
+from collections import defaultdict
+import json
+import random
+import re
+
 import pandas as pd
-import numpy as np
 
-# Define the input CSV files and their corresponding output CSV file names
-csv_files = {
-    'Common_result/train_results_with_embeddings.csv': 'output_train_results.csv',
-    'Common_result/val_results_with_embeddings.csv': 'output_val_results.csv',
-    'Common_result/test_results_with_embeddings.csv': 'output_test_results.csv'
-}
-
-# Process each CSV file and create new datasets
-for csv_file, output_file in csv_files.items():
-    # Read the CSV file
-    df = pd.read_csv(csv_file, encoding='utf-8')
-    
-    # Ensure the required columns exist
-    if not {'Q', 'A', 'label'}.issubset(df.columns):
-        print(f"Required columns ('Q', 'A', 'label') do not exist in {csv_file}. Skipping this file.")
-        continue
-    
-    # Extract all columns after 'label'
-    label_index = df.columns.get_loc('label')
-    feature_columns = df.columns[label_index + 1:]
-    
-    # Create a list to store the new data
-    new_data = []
-    
-    for index, row in df.iterrows():
-        q = row['Q']
-        a = row['A']
-        label = row['label']
-        
-        for feature_col in feature_columns:
-            feature_value = row[feature_col]
-            if pd.notna(feature_value) and len(str(feature_value).strip()) > 2:  # Check if the feature value is not NaN and length > 2
-                new_row = {
-                    'Q': q,
-                    'A': a,
-                    'label': label,
-                    'R': feature_value
-                }
-                new_data.append(new_row)
-    
-    # Create a DataFrame from the new data
-    new_df = pd.DataFrame(new_data)
-    
-    # Randomly shuffle the DataFrame
-    new_df = new_df.sample(frac=1, random_state=42).reset_index(drop=True)
-    
-    # Get the number of rows in the original DataFrame
-    num_rows_original = len(new_df)
-    
-    # Generate additional samples with label 0
-    additional_samples = []
-    while len(additional_samples) < num_rows_original:
-        sample_indices = np.random.choice(num_rows_original, size=1, replace=False)[0]
-        sampled_row = new_df.iloc[sample_indices]
-        
-        q = sampled_row['Q']
-        a = sampled_row['A']
-        r = sampled_row['R']
-        
-        new_sample = {
-            'Q': q,
-            'A': a,
-            'label': 0,
-            'R': r
-        }
-        additional_samples.append(new_sample)
-    
-    # Create a DataFrame from the additional samples
-    additional_df = pd.DataFrame(additional_samples)
-    
-    # Concatenate the original and additional DataFrames
-    final_df = pd.concat([new_df, additional_df], ignore_index=True)
-    
-    # Shuffle the final DataFrame
-    final_df = final_df.sample(frac=1, random_state=42).reset_index(drop=True)
-    
-    # Save the final DataFrame to the output CSV file
-    final_df.to_csv(output_file, index=False, encoding='utf-8')
-    print(f"Data successfully written to {output_file}")
-
-print("All datasets have been processed.")
+from reqa import read_frame, result_path, results_parser
 
 
+def make_pairs(frame, seed=42):
+    cols = [c for c in frame if re.fullmatch(r"reason_sentence_\d+", c)]
+    if not cols:
+        raise ValueError("Run buildsentence.py before preparing contrastive data")
+    positives = []
+    reasons = defaultdict(set)
+    for q, a, *sentences in frame[["Q", "A", *cols]].itertuples(index=False, name=None):
+        if not q.strip() or not a.strip():
+            raise ValueError("Missing supervised question or answer")
+        for text in sentences:
+            r = text.strip()
+            if r and r not in reasons[q]:
+                positives.append((q, r, a, 1))
+                reasons[q].add(r)
 
+    # Draw a sentence belonging to another question. Never label a known
+    # positive as negative, even when sentences recur across questions.
+    rng = random.Random(seed)
+    pool = sorted(set().union(*reasons.values()))
+    if len(reasons) < 2 or any(len(group) == len(pool) for group in reasons.values()):
+        raise ValueError("Need a distinct reasoning negative for every question")
+    negatives = []
+    for q, _, a, _ in positives:
+        index = rng.randrange(len(pool))
+        while pool[index] in reasons[q]:
+            index = (index + 1) % len(pool)
+        negatives.append((q, pool[index], a, 0))
+    pairs = positives + negatives
+    rng.shuffle(pairs)
+    return pd.DataFrame(pairs, columns=["Q", "R", "A", "label"])
+
+
+def build_pairs(directory, seed=42):
+    for split in ("train", "val"):
+        frame = read_frame(result_path(directory, split))
+        if split == "val":
+            # Validation keys are used only to measure validation loss.
+            with (directory / "val_references.jsonl").open(encoding="utf-8") as f:
+                refs = pd.DataFrame(json.loads(line) for line in f).set_index("id", verify_integrity=True)
+            if set(refs.index) != set(frame["id"]) or not frame["id"].is_unique:
+                raise ValueError("Mismatched validation IDs")
+            frame["A"] = frame["id"].map(refs["answer"])
+        make_pairs(frame, seed).to_csv(directory / f"output_{split}_results.csv", index=False)
+
+
+if __name__ == "__main__":
+    parser = results_parser(__doc__)
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args()
+    build_pairs(args.result_dir, args.seed)

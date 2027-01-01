@@ -1,52 +1,53 @@
+"""Export supervised training examples and independent, answer-free prediction inputs."""
 import csv
 import json
 
-def read_csv(file_path):
-    with open(file_path, mode='r', encoding='utf-8') as file:
-        reader = csv.DictReader(file)
-        return list(reader)
+from reqa import SPLITS, result_path, results_parser
 
-def process_data(data_list):
-    processed_data = []
+INSTRUCTIONS = {
+    "anli": "Explain your reasoning and answer entailment, neutral or contradiction.",
+    "svamp": "Explain your calculation and give the numerical answer.",
+    "commonqa": "Please select the most correct option.",
+}
+
+
+def read_csv(file_path):
+    with open(file_path, encoding="utf-8", newline="") as file:
+        return list(csv.DictReader(file))
+
+
+def process_data(data_list, *, training=False):
+    examples = []
     for row in data_list:
-        q = row['Q']
-        a = row['A']
-        r = row['reason']
-        
-        #instruction = "Determine if the input question is correct, provide the reason, and state 'entailmen' , 'neutra' or 'contradiction'."
-        #instruction = "Perform the calculations based on the conditions and answer the questions."
-        instruction = "Please select the most correct option."
-        input_text = q
-        output_text = f"because {r}, so the answer is {a}"
-        
-        processed_data.append({
-            "instruction": instruction,
-            "input": input_text,
-            "output": output_text
-        })
-    return processed_data
+        example = {
+            "instruction": INSTRUCTIONS[row.get("task", "commonqa")],
+            "input": row["Q"],
+            "output": "",
+        }
+        if training:
+            if not row["reason"].strip() or not row["A"].strip():
+                raise ValueError("Missing training reasoning or answer")
+            example["output"] = f"because {row['reason']}, so the answer is {row['A']}"
+        else:
+            example["id"] = row["id"]
+        examples.append(example)
+    return examples
+
 
 def save_to_json(data, file_name):
-    with open(file_name, 'w', encoding='utf-8') as json_file:
-        json.dump(data, json_file, ensure_ascii=False, indent=4)
+    with open(file_name, "w", encoding="utf-8") as file:
+        json.dump(data, file, ensure_ascii=False, indent=2)
 
-def main():
-    # Read data from CSV files
-    train_data = read_csv('Common_result/train_results_with_embeddings.csv')
-    val_data = read_csv('Common_result/val_results_with_embeddings.csv')
-    test_data = read_csv('Common_result/test_results_with_embeddings.csv')
-    
-    # Process data
-    #processed_train_val_data = process_data(train_data + val_data)
-    processed_train_val_data = process_data(train_data )
-    processed_test_data = process_data(test_data)
-    
-    # Save to separate JSON files
-    save_to_json(processed_train_val_data, 'Common_result/train_val_output.json')
-    save_to_json(processed_test_data, 'Common_result/test_output.json')
+
+def export(directory):
+    for split in SPLITS:
+        rows = read_csv(result_path(directory, split))
+        data = process_data(rows, training=split == "train")
+        # Preserve the existing filename, but never fold validation rows into training.
+        filename = "train_val_output.json" if split == "train" else f"{split}_output.json"
+        save_to_json(data, directory / filename)
+
 
 if __name__ == "__main__":
-    main()
-
-
-
+    args = results_parser(__doc__).parse_args()
+    export(args.result_dir)

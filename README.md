@@ -23,98 +23,70 @@ The ECCoT framework consists of several key components:
 
 ## Getting Started
 
-### Prerequisites
-- Python 3.7+
-- PyTorch
-- Transformers
-- Sentence-BERT
-- NumPy
-- Matplotlib
+Use Python 3.9 or newer. The topic model runs on CPU or CUDA. Teacher generation requires an Ollama server on the local machine with `llama3.3`. The optional sentence encoder uses `bert-base-uncased` by default.
 
-### Installation
-1. Clone the repository:
 ```bash
-git clone https://github.com/yourusername/ECCoT.git
-cd ECCoT
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
 ```
 
-2. Install the required dependencies:
-```bash
-pip install -r requirements.txt
-```
-
-### Dataset Preparation
-The framework is evaluated on three benchmark datasets:
-- ANLI (Adversarial Natural Language Inference)
-- SVAMP (Simple Variations on Arithmetic Math Word Problems)
-- CommonQA (Commonsense Question Answering)
-
-Place the datasets in the `data/` directory.
+The tests use a stub teacher and a small, randomly initialized BERT. They run offline after installation. The published results below have not been rerun with this branch.
 
 ## Usage
 
-### Running the Framework
-Execute the following scripts in order:
+### Prepare independent splits
 
-1. Data processing:
-```bash
-python dataprocess.py
-```
+Supply separate train, development and test files. The loader checks for overlapping questions and duplicate IDs within a split. It accepts JSON arrays or JSON Lines, and the original CommonQA text format.
 
-2. Main training:
-```bash
-python main_en.py
-```
+| Dataset | Input fields | Label |
+| --- | --- | --- |
+| ANLI | `context`, `hypothesis` | `label` |
+| SVAMP | `Body`, `Question` | `Answer` |
+| CommonQA | `question.stem`, `question.choices` | `answerKey` |
+| Preformatted | `Q`, `task` (anli, svamp or commonqa) | `A` |
 
-3. Reasoning quality assessment:
-```bash
-python reqa.py
-```
+Use persistent question IDs when available. The loader falls back to split and row number. Train and development rows need labels. Test labels are optional. For SVAMP, provide your actual splits. The loader does not create a test set from the development file.
 
-4. Build chain of thought:
+Start with a fresh results directory. Older topic assignments and explanations may have used held-out answers. Each command accepts `--result-dir` (default `Common_result`).
+
 ```bash
+python main_en.py --train Common/train.txt --dev Common/dev.txt --test Common/test.txt
 python buildcot.py
-```
-
-5. Build reasoning chains:
-```bash
 python buildcotreason.py
-```
-
-6. Build sentences:
-```bash
-python buildsentence.py
-```
-
-7. Fine-tune BERT:
-```bash
-python fbert.py
-```
-
-8. BERT fine-tuning:
-```bash
-python bert_ft.py
-```
-
-9. BERT embedding:
-```bash
-python bert_emb.py
-```
-
-10. Read numpy files:
-```bash
-python read_np.py
-```
-
-11. Build JSON files:
-```bash
 python buildjson.py
 ```
 
-12. LLaMA factory fine-tuning:
+The topic model fits its vocabulary on training questions. Use `--stopwords PATH` to specify a word list or `--word-vectors PATH` to build optional MRF edges from a Numberbatch bzip2 file. The teacher summarizes training questions once per topic and generates reasoning for the train and development splits. Test questions bypass the teacher.
+
+### Student inputs and evaluation
+
+- `train_val_output.json` retains its original filename and contains **training rows only**.
+- `val_output.json` and `test_output.json` contain IDs, instructions, questions and blank output fields.
+- `val_references.jsonl` and `test_references.jsonl` keep the answer keys separate. Use the development key for validation and the test key only for scoring.
+
+Run student fine-tuning and prediction separately with your own model configuration. Preserve the IDs in a predictions JSONL file with one extracted `answer` per ID. For example, a prediction line can be `{"id":"item-1","answer":"B"}`.
+
 ```bash
-python llamafactory.py
+python evaluate.py Common_result/test_references.jsonl predictions.jsonl
 ```
+
+The scorer checks that IDs match exactly, then reports counts and exact-match accuracy after trimming whitespace. Use `--numeric` for equivalent decimal answers such as `3` and `3.0`. An unlabeled test set cannot be scored locally.
+
+To evaluate reasoning, supply an independent reference text and a generated text in the `reason` field of the respective files, then pass `--reasoning`. The scorer uses lowercase English alphanumeric tokens, unsmoothed corpus BLEU-4 and the mean per-example F1 for ROUGE-1, ROUGE-2 and ROUGE-L on a 0–100 scale. ROUGE-L uses the longest common subsequence. These are explicit settings for new runs. An answer key alone cannot reproduce Table 3.
+
+### Optional training diagnostics
+
+```bash
+python buildsentence.py
+python fbert.py
+python bert_ft.py
+python bert_emb.py
+python read_np.py
+```
+
+The sentence encoder pairs reasoning with a different question to construct negatives within each split. It uses development loss for early stopping. Only training rows enter the answer-based similarity report `common_train_data_cos.csv`. The report does not automatically filter the student training file.
 
 ## Experimental Results
 

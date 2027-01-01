@@ -169,3 +169,13 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+# Local experiment data and outputs (including held-out answer keys)
+/Common_result/
+/formatted_train.json
+/formatted_dev.json
+/formatted_test.json
+/edge_links.pkl
+*_references.jsonl
+*_results_with_embeddings.csv
+sentence_bert_best_model.pth
